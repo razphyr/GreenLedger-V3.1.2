@@ -23,12 +23,9 @@ VALID_CONDITIONS = [
     "Electronic / Battery Item"
 ]
 
+
 def validate_input(employee_name, department_code, category_code, weight_raw, waste_condition):
-    """
-    Flowchart Validation Step:
-    Checks required fields and ensures weight > 0.
-    Returns (is_valid, error_message, parsed_weight).
-    """
+    """Checks required fields and ensures weight > 0."""
     if not employee_name or not employee_name.strip():
         return False, "Please enter your Name before submitting.", 0.0
 
@@ -52,11 +49,7 @@ def validate_input(employee_name, department_code, category_code, weight_raw, wa
 
 
 def classify_waste(category_code, waste_condition):
-    """
-    Flowchart Classification Engine:
-    Branches into Recyclable, Prep Required - Rinse, Not Recyclable, or E-Waste Collection.
-    Returns (status, badge_color, instruction_text).
-    """
+    """Routes waste into Recyclable, Prep Required - Rinse, Not Recyclable, or E-Waste Collection."""
     if category_code == "OEW":
         return (
             "E-Waste Collection",
