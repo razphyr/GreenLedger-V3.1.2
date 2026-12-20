@@ -1,970 +1,358 @@
-import html
 
 
-def esc(value):
-    """Safely escape text before inserting into HTML."""
-    if value is None:
-        return ""
-    return html.escape(str(value))
+from flask import render_template_string
+from classifier import ITEM_CATALOG, VALID_DEPARTMENTS, BIN_INFO
 
-
-def mask_name(name):
-    """Masks employee names on the public pantry kiosk for ESG data privacy."""
-    cleaned = str(name or "").strip()
-    if len(cleaned) <= 2:
-        return cleaned[0] + "*" if cleaned else "Anonymous"
-    return cleaned[:2] + "*" * (len(cleaned) - 2)
-
-
-def render_options(items, selected_value="", placeholder="-- Select --"):
-    """Build <option> tags from a dict, list/tuple of values, or (code, label) pairs."""
-    options_html = [f'<option value="">{esc(placeholder)}</option>']
-    if not items:
-        return "\n".join(options_html)
-
-    iterable = items.items() if isinstance(items, dict) else items
-
-    for item in iterable:
-        if isinstance(item, (list, tuple)) and len(item) >= 2:
-            val, label = str(item[0]), f"{item[0]} — {item[1]}"
-        else:
-            val, label = str(item), str(item)
-
-        selected_attr = " selected" if val == str(selected_value) else ""
-        options_html.append(
-            f'<option value="{esc(val)}"{selected_attr}>{esc(label)}</option>'
-        )
-    return "\n".join(options_html)
-
-
-def base_styles():
-    return """
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <style>
-    :root {
-      --bg-canvas: #F5F8F6;
-      --bg-surface: #FFFFFF;
-      --bg-subtle: #F8FAFC;
-      --border-subtle: #E2E8F0;
-      --brand-primary: #15803D;
-      --brand-hover: #166534;
-      --brand-tint: #DCFCE7;
-      --accent-teal: #0D9488;
-      --text-main: #0F172A;
-      --text-muted: #475569;
-      --text-subtle: #94A3B8;
-      --card-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
-    }
-
-    body.dark-theme {
-      --bg-canvas: #0B1120;
-      --bg-surface: #1E293B;
-      --bg-subtle: #0F172A;
-      --border-subtle: #334155;
-      --brand-primary: #22C55E;
-      --brand-hover: #16A34A;
-      --brand-tint: rgba(34, 197, 94, 0.16);
-      --accent-teal: #2DD4BF;
-      --text-main: #F8FAFC;
-      --text-muted: #CBD5E1;
-      --text-subtle: #64748B;
-      --card-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    }
-
-    body {
-      background-color: var(--bg-canvas);
-      color: var(--text-main);
-      min-height: 100vh;
-      line-height: 1.5;
-      transition: background-color 0.2s ease, color 0.2s ease;
-    }
-
-    .navbar {
-      background-color: var(--bg-surface);
-      border-bottom: 1px solid var(--border-subtle);
-      padding: 16px 24px;
-    }
-
-    .navbar-inner {
-      max-width: 920px;
-      margin: 0 auto;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    .brand-group {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-    }
-
-    .brand-icon {
-      width: 44px;
-      height: 44px;
-      background-color: var(--brand-tint);
-      color: var(--brand-primary);
-      border-radius: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 22px;
-      font-weight: 700;
-      flex-shrink: 0;
-    }
-
-    .brand-title-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .brand-title {
-      font-size: 20px;
-      font-weight: 700;
-      color: var(--text-main);
-      letter-spacing: -0.02em;
-    }
-
-    .version-badge {
-      background-color: var(--brand-tint);
-      color: var(--brand-primary);
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 9px;
-      border-radius: 999px;
-    }
-
-    .brand-subtitle {
-      font-size: 13px;
-      color: var(--text-muted);
-    }
-
-    .nav-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .nav-pill, .theme-toggle {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--text-main);
-      background-color: var(--bg-subtle);
-      border: 1px solid var(--border-subtle);
-      padding: 8px 14px;
-      border-radius: 999px;
-      cursor: pointer;
-      text-decoration: none;
-      white-space: nowrap;
-      transition: border-color 0.15s ease, background-color 0.15s ease;
-    }
-
-    .nav-pill:hover, .theme-toggle:hover {
-      border-color: var(--brand-primary);
-    }
-
-    .container {
-      max-width: 920px;
-      margin: 26px auto 48px;
-      padding: 0 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 20px;
-    }
-
-    .overview-card, .form-card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: 16px;
-      padding: 22px 24px;
-      box-shadow: var(--card-shadow);
-    }
-
-    .overview-card {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-
-    .summary-strip {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 12px;
-    }
-
-    .summary-item {
-      background: var(--bg-subtle);
-      border: 1px solid var(--border-subtle);
-      border-radius: 12px;
-      padding: 12px 14px;
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    .summary-item strong {
-      display: block;
-      font-size: 17px;
-      color: var(--text-main);
-      margin-top: 2px;
-    }
-
-    .co2-value { color: var(--accent-teal) !important; }
-    .rejected-value { color: #DC2626 !important; }
-    body.dark-theme .rejected-value { color: #F87171 !important; }
-
-    .goal-box {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .goal-header {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12.5px;
-      color: var(--text-muted);
-    }
-
-    .goal-header strong { color: var(--brand-primary); }
-
-    .progress-track {
-      width: 100%;
-      height: 10px;
-      background-color: var(--bg-subtle);
-      border: 1px solid var(--border-subtle);
-      border-radius: 999px;
-      overflow: hidden;
-    }
-
-    .progress-fill {
-      height: 100%;
-      background-color: var(--brand-primary);
-      border-radius: 999px;
-      transition: width 0.3s ease;
-    }
-
-    .bin-guide {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 10px;
-      margin-bottom: 20px;
-    }
-
-    .bin-pill {
-      background-color: var(--bg-subtle);
-      border: 1px solid var(--border-subtle);
-      border-radius: 10px;
-      padding: 10px 12px;
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    .bin-pill strong {
-      display: block;
-      font-size: 13px;
-      color: var(--text-main);
-    }
-
-    .bin-blue   { border-left: 4px solid #2563EB; }
-    .bin-orange { border-left: 4px solid #EA580C; }
-    .bin-brown  { border-left: 4px solid #92400E; }
-    .bin-purple { border-left: 4px solid #7C3AED; }
-
-    .error-banner {
-      background-color: #FEF2F2;
-      border: 1px solid #FECACA;
-      border-left: 5px solid #DC2626;
-      color: #991B1B;
-      border-radius: 12px;
-      padding: 14px 18px;
-      font-size: 14px;
-    }
-
-    body.dark-theme .error-banner {
-      background-color: rgba(239, 68, 68, 0.14);
-      border-color: rgba(239, 68, 68, 0.4);
-      color: #FCA5A5;
-    }
-
-    .notice-banner {
-      background-color: #F0FDF4;
-      border: 1px solid #86EFAC;
-      border-left: 5px solid #15803D;
-      color: #166534;
-      border-radius: 12px;
-      padding: 14px 18px;
-      font-size: 14px;
-    }
-
-    body.dark-theme .notice-banner {
-      background-color: rgba(34, 197, 94, 0.14);
-      border-color: rgba(34, 197, 94, 0.4);
-      color: #86EFAC;
-    }
-
-    .result-card {
-      border-radius: 16px;
-      padding: 22px 24px;
-      box-shadow: var(--card-shadow);
-    }
-
-    .result-success { background-color: #F0FDF4; border: 1px solid #86EFAC; border-left: 5px solid #15803D; color: #0F172A; }
-    .result-success .result-status { color: #15803D; }
-    .result-warning { background-color: #FFFBEB; border: 1px solid #FDE68A; border-left: 5px solid #D97706; color: #0F172A; }
-    .result-warning .result-status { color: #B45309; }
-    .result-danger  { background-color: #FEF2F2; border: 1px solid #FECACA; border-left: 5px solid #DC2626; color: #0F172A; }
-    .result-danger .result-status  { color: #B91C1C; }
-    .result-info    { background-color: #EFF6FF; border: 1px solid #BFDBFE; border-left: 5px solid #2563EB; color: #0F172A; }
-    .result-info .result-status    { color: #1D4ED8; }
-
-    body.dark-theme .result-success { background-color: rgba(34, 197, 94, 0.14); border-color: rgba(34, 197, 94, 0.4); color: #F8FAFC; }
-    body.dark-theme .result-success .result-status { color: #4ADE80; }
-    body.dark-theme .result-warning { background-color: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); color: #F8FAFC; }
-    body.dark-theme .result-warning .result-status { color: #FBBF24; }
-    body.dark-theme .result-danger  { background-color: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.4); color: #F8FAFC; }
-    body.dark-theme .result-danger .result-status  { color: #F87171; }
-    body.dark-theme .result-info    { background-color: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.4); color: #F8FAFC; }
-    body.dark-theme .result-info .result-status    { color: #60A5FA; }
-
-    .result-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 8px;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .result-status { font-size: 18px; font-weight: 700; }
-    .timestamp { font-size: 12px; color: #475569; }
-    body.dark-theme .timestamp { color: #94A3B8; }
-    .disposal-text { font-size: 15px; color: #0F172A; margin-bottom: 14px; }
-    body.dark-theme .disposal-text { color: #F8FAFC; }
-
-    .safety-callout {
-      background-color: rgba(217, 119, 6, 0.12);
-      border: 1px solid rgba(217, 119, 6, 0.35);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 14px;
-    }
-
-    .kiosk-reset-bar {
-      margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px dashed var(--border-subtle);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 12.5px;
-      color: var(--text-muted);
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .stats-row {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
-    }
-
-    .stat-pill {
-      background-color: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 13px;
-      color: var(--text-muted);
-    }
-
-    .stat-pill strong {
-      display: block;
-      font-size: 15px;
-      color: var(--text-main);
-      margin-top: 2px;
-    }
-
-    .form-title {
-      font-size: 18px;
-      font-weight: 700;
-      color: var(--text-main);
-      padding-bottom: 14px;
-      margin-bottom: 18px;
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .section-header-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding-bottom: 14px;
-      margin-bottom: 18px;
-      border-bottom: 1px solid var(--border-subtle);
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    .form-title-inline {
-      font-size: 18px;
-      font-weight: 700;
-      color: var(--text-main);
-    }
-
-    .form-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 18px;
-    }
-
-    .form-group {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .form-group.full-width { grid-column: 1 / -1; }
-
-    label {
-      font-size: 13.5px;
-      font-weight: 600;
-      color: var(--text-muted);
-    }
-
-    label span.req { color: #DC2626; }
-
-    input, select {
-      height: 48px;
-      padding: 0 14px;
-      border: 1px solid var(--border-subtle);
-      border-radius: 10px;
-      font-size: 14.5px;
-      color: var(--text-main);
-      background-color: var(--bg-subtle);
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-
-    input::placeholder { color: var(--text-subtle); }
-
-    input:focus, select:focus {
-      outline: none;
-      border-color: var(--brand-primary);
-      box-shadow: 0 0 0 3px rgba(21, 128, 61, 0.15);
-    }
-
-    .submit-btn {
-      margin-top: 22px;
-      width: 100%;
-      height: 52px;
-      background-color: var(--brand-primary);
-      color: #FFFFFF;
-      border: none;
-      border-radius: 12px;
-      font-size: 15.5px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background-color 0.15s ease, transform 0.1s ease;
-    }
-
-    .submit-btn:hover { background-color: var(--brand-hover); }
-    .submit-btn:active { transform: scale(0.995); }
-
-    .dept-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-      gap: 10px;
-    }
-
-    .dept-chip {
-      background-color: var(--bg-subtle);
-      border: 1px solid var(--border-subtle);
-      border-radius: 10px;
-      padding: 10px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    .dept-code {
-      font-size: 11.5px;
-      font-weight: 700;
-      color: var(--brand-primary);
-    }
-
-    .dept-chip strong { font-size: 15px; color: var(--text-main); }
-    .dept-chip small { font-size: 11.5px; color: var(--text-muted); }
-
-    .badge-muted {
-      font-size: 12px;
-      color: var(--text-muted);
-      background-color: var(--bg-subtle);
-      border: 1px solid var(--border-subtle);
-      padding: 4px 10px;
-      border-radius: 999px;
-    }
-
-    .status-pill {
-      display: inline-block;
-      font-size: 11.5px;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 999px;
-    }
-
-    .pill-pending  { background: #FEF3C7; color: #92400E; }
-    .pill-verified { background: #DCFCE7; color: #166534; }
-    .pill-collected { background: #E0F2FE; color: #075985; }
-
-    .privacy-note {
-      font-size: 12px;
-      color: var(--text-muted);
-      margin-top: 2px;
-    }
-
-    .table-wrap { overflow-x: auto; }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13.5px;
-    }
-
-    th, td {
-      text-align: left;
-      padding: 11px 12px;
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    th {
-      background-color: var(--bg-subtle);
-      color: var(--text-muted);
-      font-weight: 600;
-    }
-
-    .footer-note {
-      text-align: center;
-      font-size: 12px;
-      color: var(--text-muted);
-      padding-top: 4px;
-    }
-
-    @media (max-width: 720px) {
-      .summary-strip, .bin-guide { grid-template-columns: repeat(2, 1fr); }
-    }
-
-    @media (max-width: 640px) {
-      .form-grid, .stats-row, .summary-strip, .bin-guide { grid-template-columns: 1fr; }
-    }
-  </style>
-    """
-
-
-def theme_script():
-    return """
-  <script>
-    function applyTheme(theme) {
-      const btn = document.getElementById("themeToggle");
-      if (!btn) return;
-      if (theme === "dark") {
-        document.body.classList.add("dark-theme");
-        btn.textContent = "Light Mode";
-      } else {
-        document.body.classList.remove("dark-theme");
-        btn.textContent = "Dark Mode";
-      }
-    }
-
-    function toggleTheme() {
-      const isDark = document.body.classList.contains("dark-theme");
-      const nextTheme = isDark ? "light" : "dark";
-      localStorage.setItem("greenledger_theme", nextTheme);
-      applyTheme(nextTheme);
-    }
-
-    applyTheme(localStorage.getItem("greenledger_theme") || "light");
-  </script>
-    """
-
-
-def _render_error_banner(error):
-    if not error:
-        return ""
-    return f"""
-    <section class="error-banner" role="alert">
-      <strong>Please check your input:</strong> {esc(error)}
-    </section>
-    """
-
-
-def _render_result_card(result):
-    if not result:
-        return ""
-
-    status = esc(result.get("status", "Result"))
-    instruction = esc(result.get("instruction", ""))
-    safety_note = esc(result.get("safety_note", ""))
-    name = esc(result.get("name", "Unknown"))
-    dept = esc(result.get("dept", ""))
-    logged_by = f"{name} ({dept})" if dept else name
-    weight = esc(result.get("weight", "0"))
-    co2_saved = esc(result.get("co2_saved", "0"))
-    timestamp = esc(result.get("timestamp", ""))
-
-    raw_status = str(result.get("status", "")).lower()
-    raw_color = str(result.get("color", "")).lower()
-
-    if "not" in raw_status or "non" in raw_status or "general" in raw_status or "red" in raw_color:
-        card_class = "result-card result-danger"
-    elif "rinse" in raw_status or "prep" in raw_status or "amber" in raw_color or "yellow" in raw_color:
-        card_class = "result-card result-warning"
-    elif "e-waste" in raw_status or "blue" in raw_color:
-        card_class = "result-card result-info"
-    else:
-        card_class = "result-card result-success"
-
-    safety_html = f'<div class="safety-callout">{safety_note}</div>' if safety_note else ""
-
-    return f"""
-    <section class="{card_class}" id="kioskResultCard">
-      <div class="result-header">
-        <div class="result-status">Result: {status}</div>
-        <span class="timestamp">Timestamp: {timestamp}</span>
-      </div>
-
-      <p class="disposal-text">
-        <strong>Disposal Instruction:</strong> {instruction}
-      </p>
-
-      {safety_html}
-
-      <div class="stats-row">
-        <div class="stat-pill">
-          Logged by
-          <strong>{logged_by}</strong>
-        </div>
-        <div class="stat-pill">
-          Weight
-          <strong>{weight} kg</strong>
-        </div>
-        <div class="stat-pill">
-          CO₂ Saved
-          <strong class="co2-value">{co2_saved} kg</strong>
-        </div>
-      </div>
-
-      <div class="kiosk-reset-bar">
-        <span>Queued for <strong>Facility Management</strong> verification &bull; Kiosk resets in <strong id="kioskCountdown">10</strong>s</span>
-        <a href="/" class="nav-pill">Done / Log Next Item</a>
-      </div>
-    </section>
-
-    <script>
-      (function() {{
-        let seconds = 10;
-        const el = document.getElementById("kioskCountdown");
-        const card = document.getElementById("kioskResultCard");
-        const timer = setInterval(() => {{
-          seconds -= 1;
-          if (el) el.textContent = seconds;
-          if (seconds <= 0) {{
-            clearInterval(timer);
-            if (card) card.style.display = "none";
-          }}
-        }}, 1000);
-      }})();
-    </script>
-    """
-
-
-def _render_company_stats(stats):
-    if not stats or not isinstance(stats, dict):
-        return ""
-
-    total_logs = stats.get("total_logs", 0)
-    total_weight = stats.get("recycled_kg", 0)
-    rejected_logs = stats.get("rejected_logs", 0)
-    total_co2 = stats.get("total_co2_saved", 0)
-    target_kg = stats.get("target_kg", 100.0)
-    target_pct = stats.get("target_pct", 0.0)
-
-    return f"""
-    <section class="overview-card" aria-label="Overall Office Recycling Contribution">
-      <div class="summary-strip">
-        <div class="summary-item">
-          <span>Total Items Logged</span>
-          <strong>{esc(total_logs)}</strong>
-        </div>
-        <div class="summary-item">
-          <span>Total Waste Diverted</span>
-          <strong>{esc(total_weight)} kg</strong>
-        </div>
-        <div class="summary-item">
-          <span>Total CO₂ Saved</span>
-          <strong class="co2-value">{esc(total_co2)} kg</strong>
-        </div>
-        <div class="summary-item">
-          <span>Contaminated / Rejected</span>
-          <strong class="rejected-value">{esc(rejected_logs)} items</strong>
-        </div>
-      </div>
-
-      <div class="goal-box">
-        <div class="goal-header">
-          <span>SMART Monthly Diversion Goal ({esc(total_weight)} / {esc(target_kg)} kg)</span>
-          <strong>{esc(target_pct)}%</strong>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" style="width: {esc(target_pct)}%;"></div>
-        </div>
-      </div>
-    </section>
-    """
-
-
-def _render_dept_leaderboard(stats):
-    if not stats or not isinstance(stats, dict):
-        return ""
-    leaderboard = stats.get("dept_leaderboard", [])
-    if not leaderboard:
-        return ""
-
-    pills = []
-    for row in leaderboard:
-        pills.append(f"""
-        <div class="dept-chip">
-          <span class="dept-code">{esc(row['department_code'])}</span>
-          <strong>{esc(row['dept_kg'])} kg</strong>
-          <small>{esc(row['dept_logs'])} logs</small>
-        </div>
-        """)
-
-    return f"""
-    <section class="form-card">
-      <div class="section-header-row">
-        <h2 class="form-title-inline">Department Participation (ESG Social Engagement)</h2>
-        <span class="badge-muted">Ranked by Diverted Weight</span>
-      </div>
-      <div class="dept-grid">
-        {"".join(pills)}
-      </div>
-    </section>
-    """
-
-
-def _render_recent_logs(stats):
-    if not stats or not isinstance(stats, dict):
-        return ""
-    recent_logs = stats.get("recent_logs", [])
-    if not recent_logs:
-        return ""
-
-    rows_html = []
-    for row in recent_logs:
-        masked_emp = mask_name(row["employee_name"])
-        v_status = row["verification_status"]
-        pill_cls = "pill-verified" if v_status == "Verified" else "pill-pending"
-        rows_html.append(f"""
-        <tr>
-          <td>{esc(masked_emp)}</td>
-          <td>{esc(row['department_code'])}</td>
-          <td>{esc(row['category_code'])}</td>
-          <td>{esc(row['weight_kg'])} kg</td>
-          <td>{esc(row['classification_status'])}</td>
-          <td><span class="status-pill {pill_cls}">{esc(v_status)}</span></td>
-          <td>{esc(row['logged_at'])}</td>
-        </tr>
-        """)
-
-    return f"""
-    <section class="form-card">
-      <div class="section-header-row">
-        <div>
-          <h2 class="form-title-inline">Recent Pantry Kiosk Logs</h2>
-          <p class="privacy-note">Employee names masked on pantry tablet for privacy; verified by Facility Management &amp; HR.</p>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Employee</th>
-              <th>Dept</th>
-              <th>Category</th>
-              <th>Weight</th>
-              <th>Classification</th>
-              <th>Audit Status</th>
-              <th>Timestamp</th>
-            </tr>
-          </thead>
-          <tbody>
-            {"".join(rows_html)}
-          </tbody>
-        </table>
-      </div>
-    </section>
-    """
-
-
-def render_ecograb_page(
-    departments=None,
-    categories=None,
-    conditions=None,
-    stats=None,
-    error=None,
-    result=None,
-    form_data=None,
-):
-    form_data = form_data or {}
-
-    emp_val = esc(form_data.get("employee_name", ""))
-    dept_val = form_data.get("department_code", "")
-    cat_val = form_data.get("category_code", "")
-    weight_val = esc(form_data.get("weight_kg", ""))
-    cond_val = form_data.get("waste_condition", "")
-
-    dept_options = render_options(departments, dept_val, "-- Select Department --")
-    cat_options = render_options(categories, cat_val, "-- Select Category --")
-    cond_options = render_options(conditions, cond_val, "-- Select Current Condition --")
-
-    error_html = _render_error_banner(error)
-    result_html = _render_result_card(result)
-    stats_html = _render_company_stats(stats)
-    leaderboard_html = _render_dept_leaderboard(stats)
-    recent_logs_html = _render_recent_logs(stats)
-
-    return f"""<!DOCTYPE html>
+KIOSK_TEMPLATE = """
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GreenLedger — Pantry Recycling Kiosk</title>
-  {base_styles()}
+  <title>GreenLedger — Office Recycling Kiosk</title>
+  <style>
+    :root {
+      --bg: #f4f7f5;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #4b5563;
+      --border: #d1d5db;
+      --accent: #059669;
+      --accent-soft: #ecfdf5;
+    }
+    body.dark {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: #334155;
+      --accent: #10b981;
+      --accent-soft: #064e3b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 18px; }
+    .container { max-width: 1020px; margin: 0 auto; display: grid; gap: 16px; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 1.55rem; color: var(--accent); }
+    .brand p { margin: 2px 0 0; font-size: 0.85rem; color: var(--muted); }
+    .trust-badge {
+      background: var(--accent-soft); border: 1px solid var(--accent);
+      color: var(--text); padding: 7px 14px; border-radius: 999px; font-size: 0.82rem; font-weight: 700;
+    }
+    .nav-btns { display: flex; gap: 8px; }
+    .btn-ghost {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      padding: 8px 12px; border-radius: 8px; cursor: pointer; text-decoration: none; font-size: 0.85rem; font-weight: 600;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px; box-shadow: 0 2px 6px rgba(0,0,0,0.04);
+    }
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .stat-box { background: var(--bg); border-radius: 10px; padding: 12px; border: 1px solid var(--border); }
+    .stat-box .val { font-size: 1.35rem; font-weight: 800; color: var(--accent); }
+    .stat-box .lbl { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .progress-wrap { margin-top: 12px; }
+    .progress-lbl { display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .bar-bg { height: 10px; background: var(--border); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); transition: width 0.3s; }
+
+    /* Bin Color Quick Reference */
+    .bin-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-top: 12px; }
+    .bin-pill {
+      display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+      border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 0.8rem;
+    }
+    .dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+
+    /* Step Tiles */
+    .step-title { font-weight: 700; font-size: 0.96rem; margin: 0 0 10px; }
+    .search-box {
+      width: 100%; padding: 12px 14px; border-radius: 10px; border: 2px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 0.98rem; margin-bottom: 12px;
+    }
+    .search-box:focus { outline: none; border-color: var(--accent); }
+    .item-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px; }
+    .tile {
+      border: 2px solid var(--border); background: var(--bg); color: var(--text);
+      border-radius: 12px; padding: 12px; text-align: left; cursor: pointer; transition: 0.15s;
+    }
+    .tile:hover { border-color: var(--accent); }
+    .tile.selected { border-color: var(--accent); background: var(--accent-soft); }
+    .tile .icon { font-size: 1.45rem; }
+    .tile .name { font-weight: 700; font-size: 0.9rem; margin-top: 4px; }
+    .tile .meta { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+
+    .clean-gate {
+      margin-top: 14px; padding: 14px; border-radius: 12px;
+      border: 2px dashed #f59e0b; background: rgba(245, 158, 11, 0.08); display: none;
+    }
+    .clean-btns { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+    .pill-btn {
+      padding: 10px 16px; border-radius: 999px; border: 2px solid var(--border);
+      background: var(--bg); color: var(--text); font-weight: 700; cursor: pointer;
+    }
+    .pill-btn.active-yes { border-color: #059669; background: #059669; color: #fff; }
+    .pill-btn.active-no { border-color: #dc2626; background: #dc2626; color: #fff; }
+
+    .dept-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+    .dept-pill {
+      padding: 10px 14px; border-radius: 10px; border: 2px solid var(--border);
+      background: var(--bg); color: var(--text); font-weight: 700; cursor: pointer;
+    }
+    .dept-pill:hover { border-color: var(--accent); }
+    .dept-pill.selected { border-color: var(--accent); background: var(--accent); color: #fff; }
+
+    .qty-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    .qty-btn {
+      width: 38px; height: 38px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 1.2rem; font-weight: 700; cursor: pointer;
+    }
+    .submit-btn {
+      width: 100%; margin-top: 16px; padding: 14px; border: none; border-radius: 12px;
+      background: var(--accent); color: #fff; font-size: 1.05rem; font-weight: 800; cursor: pointer;
+    }
+    .submit-btn:hover { opacity: 0.94; }
+    .result-banner {
+      padding: 18px; border-radius: 12px; color: #fff;
+    }
+    .leader-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+    .leader-card {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 10px; text-align: center;
+    }
+    .leader-card.highlight {
+      border: 2px solid var(--accent);
+      background: var(--accent-soft);
+    }
+  </style>
 </head>
 <body>
-  <header class="navbar">
-    <div class="navbar-inner">
-      <div class="brand-group">
-        <div class="brand-icon">♻</div>
-        <div>
-          <div class="brand-title-row">
-            <h1 class="brand-title">GreenLedger</h1>
-            <span class="version-badge">Pantry Kiosk</span>
-          </div>
-          <p class="brand-subtitle">Cyberjaya Office Smart Recycling Classifier &amp; Ledger</p>
-        </div>
+<div class="container">
+  <div class="topbar">
+    <div class="brand">
+      <h1>GreenLedger Office Kiosk</h1>
+      <p>3-Tap Sorting Guide & Verified Workplace ESG Ledger</p>
+    </div>
+    <div class="trust-badge">
+      ✓ Physically Checked by Admin: {{ stats.last_verified }}
+    </div>
+    <div class="nav-btns">
+      <button type="button" class="btn-ghost" onclick="toggleTheme()">🌓 Theme</button>
+      <a class="btn-ghost" href="/admin">Admin Audit</a>
+    </div>
+  </div>
+
+  <!-- Live Transparency & Audit Strip -->
+  <div class="card">
+    <div class="stats-grid">
+      <div class="stat-box">
+        <div class="val">{{ stats.total_diverted_kg }} kg</div>
+        <div class="lbl">Clean Recyclables Diverted</div>
       </div>
-      <div class="nav-actions">
-        <a href="/admin" class="nav-pill">Facility &amp; HR Portal</a>
-        <button type="button" id="themeToggle" class="theme-toggle" onclick="toggleTheme()">
-          Dark Mode
+      <div class="stat-box">
+        <div class="val">{{ stats.total_co2_kg }} kg</div>
+        <div class="lbl">Estimated CO₂ Avoided</div>
+      </div>
+      <div class="stat-box">
+        <div class="val" style="color:#dc2626;">{{ stats.contamination_blocked }}</div>
+        <div class="lbl">Contaminated Items Blocked</div>
+      </div>
+      <div class="stat-box">
+        <div class="val">
+          {% if stats.latest_audit %}{{ stats.latest_audit.accuracy_pct }}%{% else %}Pending{% endif %}
+        </div>
+        <div class="lbl">Bag Reconciliation Accuracy</div>
+      </div>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-lbl">
+        <span>Current Pantry Bin Level: {{ stats.current_bin_kg }} / {{ stats.bin_capacity_kg }} kg</span>
+        <span>{{ stats.bin_pct }}% Full {% if stats.bin_pct >= 85 %}(Collection Soon){% endif %}</span>
+      </div>
+      <div class="bar-bg"><div class="bar-fill" style="width: {{ stats.bin_pct }}%;"></div></div>
+    </div>
+
+    <div class="bin-strip">
+      {% for code, info in bin_info.items() %}
+      <div class="bin-pill">
+        <span class="dot" style="background: {{ info.color }};"></span>
+        <span><strong>{{ info.bin }}:</strong> {{ info.name }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if error %}
+  <div class="result-banner" style="background:#dc2626;">
+    <strong>Action Needed:</strong> {{ error }}
+  </div>
+  {% endif %}
+
+  {% if result %}
+  <!-- Post-Submission View: Bin Result + Department Leaderboard -->
+  <div class="result-banner" style="background: {{ result.bin_color }};">
+    <div style="font-size:1.25rem; font-weight:800;">
+      {% if result.accepted %}✓ Drop in {{ result.bin_name }}{% else %}⚠ Do Not Recycle — Contamination Blocked{% endif %}
+    </div>
+    <p style="margin:6px 0;">{{ result.guidance }}</p>
+    <div style="font-size:0.86rem; opacity:0.95; margin-top:8px;">
+      Logged: {{ result.quantity }}x {{ result.item_label }} ({{ result.department_code }}) •
+      Returning to form in <span id="cd">6</span>s...
+      <a href="/" style="color:#fff; font-weight:800; margin-left:10px; text-decoration:underline;">Log Next Item Now →</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <p class="step-title">Department Participation Leaderboard (Clean Diverted kg • Monthly Goal: {{ stats.monthly_goal_kg }} kg)</p>
+    <div class="leader-grid">
+      {% for d in stats.leaderboard %}
+      <div class="leader-card {% if d.code == result.department_code %}highlight{% endif %}">
+        <div style="font-weight:800;">{{ d.code }}</div>
+        <div style="color:var(--accent); font-weight:700;">{{ d.kg }} kg</div>
+        <div style="font-size:0.75rem; color:var(--muted);">{{ d.drops }} {{ 'drop' if d.drops == 1 else 'drops' }}</div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- Countdown Timer Script -->
+  <script>
+    let sec = 23;
+    const timer = setInterval(() => {
+      sec--;
+      const el = document.getElementById('cd');
+      if (el) el.innerText = sec;
+      if (sec <= 0) {
+        clearInterval(timer);
+        window.location.href = '/';
+      }
+    }, 1000);
+  </script>
+  {% else %}
+  <!-- Default View: 3-Tap Decision Kiosk Form -->
+  <form class="card" method="POST" action="/" onsubmit="return validateForm()">
+    <input type="hidden" name="item_id" id="item_id" />
+    <input type="hidden" name="department_code" id="department_code" />
+    <input type="hidden" name="is_clean" id="is_clean" value="yes" />
+    <input type="hidden" name="quantity" id="quantity" value="1" />
+
+    <p class="step-title">1. Tap or Search Your Item (Under 8 Seconds)</p>
+    <input type="text" class="search-box" id="searchInput" onkeyup="filterItems()"
+           placeholder="Search item (e.g., bubble tea cup, A4 paper, food box, battery)..." />
+
+    <div class="item-grid" id="itemGrid">
+      {% for item in catalog %}
+      <button type="button" class="tile" data-id="{{ item.id }}"
+              data-keywords="{{ item.keywords }} {{ item.label|lower }}"
+              data-clean="{{ 'true' if item.requires_clean_check else 'false' }}"
+              onclick="selectItem(this)">
+        <div class="icon">{{ item.icon }}</div>
+        <div class="name">{{ item.label }}</div>
+        <div class="meta">~{{ item.unit_weight_kg }} kg / unit • {{ bin_info[item.category].bin }}</div>
+      </button>
+      {% endfor %}
+    </div>
+
+    <!-- Step 2: Contamination filter -->
+    <div class="clean-gate" id="cleanGate">
+      <strong>2. Quick Contamination Check: Is it empty and free of food scraps / oil?</strong>
+      <div class="clean-btns">
+        <button type="button" class="pill-btn active-yes" id="btnYes" onclick="setClean('yes')">
+          ✓ Yes, Clean & Empty
+        </button>
+        <button type="button" class="pill-btn" id="btnNo" onclick="setClean('no')">
+          ✕ No, Has Food / Liquid
         </button>
       </div>
     </div>
-  </header>
 
-  <main class="container">
-    {stats_html}
-    {error_html}
-    {result_html}
+    <!-- Step 3: One-Tap Department -->
+    <p class="step-title" style="margin-top:16px;">3. Tap Your Department</p>
+    <div class="dept-grid">
+      {% for code, name in departments.items() %}
+      <button type="button" class="dept-pill" data-code="{{ code }}" title="{{ name }}" onclick="selectDept(this)">
+        {{ code }}
+      </button>
+      {% endfor %}
+    </div>
 
-    <section class="form-card">
-      <h2 class="form-title">Log Office Waste Item</h2>
+    <div class="qty-row">
+      <span style="font-weight:700; font-size:0.9rem;">Quantity:</span>
+      <button type="button" class="qty-btn" onclick="changeQty(-1)">−</button>
+      <span id="qtyDisplay" style="font-weight:800; min-width:24px; text-align:center;">1</span>
+      <button type="button" class="qty-btn" onclick="changeQty(1)">+</button>
+      <span style="font-size:0.8rem; color:var(--muted);">(No scale needed — standard unit weight applied)</span>
+    </div>
 
-      <div class="bin-guide" aria-label="Pantry Recycling Bin Color Guide">
-        <div class="bin-pill bin-blue">
-          <strong>PC &bull; Blue Bin</strong>
-          Clean Paper &amp; Cardboard
-        </div>
-        <div class="bin-pill bin-orange">
-          <strong>P &bull; Orange Bin</strong>
-          Rinsed Plastics
-        </div>
-        <div class="bin-pill bin-brown">
-          <strong>MG &bull; Brown Bin</strong>
-          Rinsed Cans &amp; Glass
-        </div>
-        <div class="bin-pill bin-purple">
-          <strong>OEW &bull; E-Waste Box</strong>
-          Batteries &amp; Cables
-        </div>
-      </div>
+    <button type="submit" class="submit-btn">Check Bin & Log Item →</button>
+  </form>
+  {% endif %}
+</div>
 
-      <form method="POST" action="/">
-        <div class="form-grid">
-          <div class="form-group">
-            <label for="employee_name">Employee Name <span class="req">*</span></label>
-            <input
-              type="text"
-              id="employee_name"
-              name="employee_name"
-              value="{emp_val}"
-              placeholder="e.g. Azfar"
-              required
-            />
-          </div>
-
-          <div class="form-group">
-            <label for="department_code">Department / Team Code <span class="req">*</span></label>
-            <select id="department_code" name="department_code" required>
-              {dept_options}
-            </select>
-          </div>
-
-          <div class="form-group">
-            <label for="category_code">Category Code <span class="req">*</span></label>
-            <select id="category_code" name="category_code" required>
-              {cat_options}
-            </select>
-          </div>
-
-          <div class="form-group">
-            <label for="weight_kg">Weight (in kg) <span class="req">*</span></label>
-            <input
-              type="number"
-              step="any"
-              id="weight_kg"
-              name="weight_kg"
-              value="{weight_val}"
-              placeholder="e.g. 0.25"
-              required
-            />
-          </div>
-
-          <div class="form-group full-width">
-            <label for="waste_condition">Waste Condition <span class="req">*</span></label>
-            <select id="waste_condition" name="waste_condition" required>
-              {cond_options}
-            </select>
-          </div>
-        </div>
-
-        <button type="submit" class="submit-btn">Classify &amp; Log Recyclable Item</button>
-      </form>
-    </section>
-
-    {leaderboard_html}
-    {recent_logs_html}
-
-    <footer class="footer-note">
-      Cyberjaya Office Sustainability Ledger &bull; Verified by Facility Management &amp; HR for MPSepang Collection &amp; Bursa Malaysia ESG Reporting.
-    </footer>
-  </main>
-
-  {theme_script()}
+<script>
+  if (localStorage.getItem('gl_theme') === 'dark') document.body.classList.add('dark');
+  function toggleTheme() {
+    document.body.classList.toggle('dark');
+    localStorage.setItem('gl_theme', document.body.classList.contains('dark') ? 'dark' : 'light');
+  }
+  function filterItems() {
+    const q = document.getElementById('searchInput').value.toLowerCase();
+    document.querySelectorAll('.tile').forEach(el => {
+      el.style.display = el.dataset.keywords.includes(q) ? 'block' : 'none';
+    });
+  }
+  function selectItem(btn) {
+    document.querySelectorAll('.tile').forEach(t => t.classList.remove('selected'));
+    btn.classList.add('selected');
+    document.getElementById('item_id').value = btn.dataset.id;
+    const gate = document.getElementById('cleanGate');
+    gate.style.display = btn.dataset.clean === 'true' ? 'block' : 'none';
+    setClean('yes');
+  }
+  function setClean(val) {
+    document.getElementById('is_clean').value = val;
+    document.getElementById('btnYes').className = 'pill-btn' + (val === 'yes' ? ' active-yes' : '');
+    document.getElementById('btnNo').className = 'pill-btn' + (val === 'no' ? ' active-no' : '');
+  }
+  function selectDept(btn) {
+    document.querySelectorAll('.dept-pill').forEach(d => d.classList.remove('selected'));
+    btn.classList.add('selected');
+    document.getElementById('department_code').value = btn.dataset.code;
+  }
+  function changeQty(delta) {
+    let q = parseInt(document.getElementById('quantity').value) + delta;
+    if (q < 1) q = 1;
+    if (q > 50) q = 50;
+    document.getElementById('quantity').value = q;
+    document.getElementById('qtyDisplay').innerText = q;
+  }
+  function validateForm() {
+    if (!document.getElementById('item_id').value) {
+      alert('Step 1: Please tap or search for an item first.');
+      return false;
+    }
+    if (!document.getElementById('department_code').value) {
+      alert('Step 3: Please tap your department.');
+      return false;
+    }
+    return true;
+  }
+</script>
 </body>
 </html>
 """
+
+
+  ############################ the only part has javascript I think
+
+def render_kiosk(stats, result=None, error=None):
+    return render_template_string(
+        KIOSK_TEMPLATE,
+        stats=stats,
+        catalog=ITEM_CATALOG,
+        departments=VALID_DEPARTMENTS,
+        bin_info=BIN_INFO,
+        result=result,
+        error=error,
+    )

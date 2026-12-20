@@ -1,74 +1,54 @@
+"""
+database.py — GreenLedger V3.0 SQLite Persistence, Rate-Limiting & Bag Reconciliation
+"""
+
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
+from classifier import VALID_DEPARTMENTS, BIN_INFO
 
-DB_NAME = "greenledger.db"
-MONTHLY_TARGET_KG = 100.0
-BIN_PICKUP_THRESHOLD_KG = 50.0  # Threshold before HR schedules MPSepang
-
-# CO2e saved (kg CO2 per kg recycled)
-CO2_FACTORS = {
-    "PC": 1.2,   # Paper & Cardboard
-    "P": 1.5,    # Plastics
-    "MG": 2.1,   # Metal & Glass
-    "OEW": 3.0   # Office E-Waste
-}
+DB_PATH = "greenledger.db"
+BIN_CAPACITY_KG = 25.0
+MONTHLY_GOAL_KG = 100.0
+MAX_TAPS_PER_MINUTE = 6
 
 
-def get_connection():
-    conn = sqlite3.connect(DB_NAME)
+def get_conn():
+    conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db():
-    """Creates waste_logs and pickup_schedules tables (with safe column upgrades if upgrading an existing DB)."""
-    conn = get_connection()
-    cursor = conn.cursor()
+    conn = get_conn()
+    cur = conn.cursor()
 
-    cursor.execute("""
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS waste_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            employee_name TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
             department_code TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            item_label TEXT NOT NULL,
             category_code TEXT NOT NULL,
-            weight_kg REAL NOT NULL,
-            waste_condition TEXT NOT NULL,
-            classification_status TEXT NOT NULL,
-            disposal_instruction TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            est_weight_kg REAL NOT NULL,
             co2_saved_kg REAL NOT NULL,
-            logged_at TEXT NOT NULL,
-            verification_status TEXT NOT NULL DEFAULT 'Pending Verification',
-            verified_by TEXT,
-            verified_at TEXT,
-            collection_status TEXT NOT NULL DEFAULT 'Uncollected',
-            pickup_id INTEGER
+            accepted INTEGER NOT NULL,
+            flagged INTEGER NOT NULL DEFAULT 0,
+            verification_status TEXT NOT NULL DEFAULT 'Pending',
+            collection_status TEXT NOT NULL DEFAULT 'In Bin',
+            verified_at TEXT
         )
     """)
 
-    # Safely add new workflow columns if an older greenledger.db already exists
-    existing_cols = {row["name"] for row in cursor.execute("PRAGMA table_info(waste_logs)").fetchall()}
-    migrations = [
-        ("verification_status", "TEXT NOT NULL DEFAULT 'Pending Verification'"),
-        ("verified_by", "TEXT"),
-        ("verified_at", "TEXT"),
-        ("collection_status", "TEXT NOT NULL DEFAULT 'Uncollected'"),
-        ("pickup_id", "INTEGER"),
-    ]
-    for col_name, col_def in migrations:
-        if col_name not in existing_cols:
-            cursor.execute(f"ALTER TABLE waste_logs ADD COLUMN {col_name} {col_def}")
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS pickup_schedules (
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS bag_reconciliations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            collector_name TEXT NOT NULL,
-            pickup_date TEXT NOT NULL,
-            pickup_slot TEXT NOT NULL,
-            total_weight_kg REAL NOT NULL,
-            category_summary TEXT NOT NULL,
-            scheduled_by TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'Scheduled',
-            created_at TEXT NOT NULL
+            cleared_at TEXT NOT NULL,
+            est_logged_kg REAL NOT NULL,
+            actual_bag_kg REAL NOT NULL,
+            accuracy_pct REAL NOT NULL,
+            notes TEXT
         )
     """)
 
@@ -76,307 +56,277 @@ def init_db():
     conn.close()
 
 
-def save_waste_log(employee_name, department_code, category_code, weight_kg,
-                   waste_condition, classification_status, disposal_instruction):
-    """Saves a worker's kiosk waste log as 'Pending Verification' for Facility Management."""
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def check_rate_limit():
+    """Prevents kiosk button-spamming (max 6 submissions per minute)."""
+    conn = get_conn()
+    cutoff = (datetime.now() - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+    row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM waste_logs WHERE timestamp >= ?", (cutoff,)
+    ).fetchone()
+    conn.close()
+    if row["cnt"] >= MAX_TAPS_PER_MINUTE:
+        raise ValueError(
+            "Kiosk cooldown active (max 6 logs/minute) to prevent duplicate taps. Please wait a few seconds."
+        )
 
-    if classification_status in ("Recyclable", "Prep Required - Rinse", "E-Waste Collection"):
-        factor = CO2_FACTORS.get(category_code, 1.0)
-        co2_saved = round(weight_kg * factor, 2)
-        collection_status = "Uncollected"
-    else:
-        co2_saved = 0.0
-        collection_status = "General Waste"
 
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
+def insert_drop(result: dict) -> int:
+    conn = get_conn()
+    cur = conn.cursor()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    v_status = (
+        "Blocked"
+        if not result["accepted"]
+        else ("Flagged" if result["flagged"] else "Pending")
+    )
+    c_status = "N/A" if not result["accepted"] else "In Bin"
+
+    cur.execute(
+        """
         INSERT INTO waste_logs (
-            employee_name, department_code, category_code, weight_kg,
-            waste_condition, classification_status, disposal_instruction,
-            co2_saved_kg, logged_at, verification_status, collection_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Verification', ?)
-    """, (
-        employee_name,
-        department_code,
-        category_code,
-        weight_kg,
-        waste_condition,
-        classification_status,
-        disposal_instruction,
-        co2_saved,
-        timestamp,
-        collection_status
-    ))
+            timestamp, department_code, item_id, item_label, category_code,
+            quantity, est_weight_kg, co2_saved_kg, accepted, flagged,
+            verification_status, collection_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            now_str,
+            result["department_code"],
+            result["item_id"],
+            result["item_label"],
+            result["category_code"],
+            result["quantity"],
+            result["est_weight_kg"],
+            result["co2_saved_kg"],
+            1 if result["accepted"] else 0,
+            1 if result["flagged"] else 0,
+            v_status,
+            c_status,
+        ),
+    )
+    log_id = cur.lastrowid
     conn.commit()
     conn.close()
-    return timestamp, co2_saved
+    return log_id
 
 
-def verify_waste_log(log_id, verifier_role="Facility Management"):
-    """Facility Management verifies physical recyclable item before HR cross-checks."""
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        UPDATE waste_logs
-        SET verification_status = 'Verified',
-            verified_by = ?,
-            verified_at = ?
-        WHERE id = ?
-    """, (verifier_role, timestamp, log_id))
-    conn.commit()
-    conn.close()
+def get_dashboard_stats() -> dict:
+    conn = get_conn()
 
-
-def verify_all_pending(verifier_role="Facility Management"):
-    """Batch-verifies all currently pending logs."""
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        UPDATE waste_logs
-        SET verification_status = 'Verified',
-            verified_by = ?,
-            verified_at = ?
-        WHERE verification_status = 'Pending Verification'
-    """, (verifier_role, timestamp))
-    updated = cursor.rowcount
-    conn.commit()
-    conn.close()
-    return updated
-
-
-def get_bin_capacity_status():
-    """Calculates uncollected recyclable stock (Pending vs Verified) for HR & Facility Management."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
+    totals = conn.execute("""
         SELECT
-            COALESCE(SUM(CASE WHEN verification_status = 'Verified' THEN weight_kg ELSE 0 END), 0) AS verified_kg,
-            COALESCE(SUM(CASE WHEN verification_status = 'Pending Verification' THEN weight_kg ELSE 0 END), 0) AS pending_kg,
-            COALESCE(SUM(CASE WHEN verification_status = 'Verified' THEN 1 ELSE 0 END), 0) AS verified_count,
-            COALESCE(SUM(CASE WHEN verification_status = 'Pending Verification' THEN 1 ELSE 0 END), 0) AS pending_count
+            COALESCE(SUM(CASE WHEN accepted = 1 THEN est_weight_kg ELSE 0 END), 0) AS total_diverted_kg,
+            COALESCE(SUM(CASE WHEN accepted = 1 THEN co2_saved_kg ELSE 0 END), 0) AS total_co2_kg,
+            COALESCE(SUM(CASE WHEN accepted = 0 THEN 1 ELSE 0 END), 0) AS contamination_blocked,
+            COALESCE(SUM(CASE WHEN accepted = 1 AND collection_status = 'In Bin' THEN est_weight_kg ELSE 0 END), 0) AS current_bin_kg,
+            COALESCE(SUM(CASE WHEN accepted = 1 AND verification_status IN ('Pending', 'Flagged') THEN 1 ELSE 0 END), 0) AS pending_count
         FROM waste_logs
-        WHERE classification_status != 'Not Recyclable'
-          AND collection_status = 'Uncollected'
-    """)
-    totals = cursor.fetchone()
+    """).fetchone()
 
-    cursor.execute("""
-        SELECT
-            category_code,
-            ROUND(COALESCE(SUM(CASE WHEN verification_status = 'Verified' THEN weight_kg ELSE 0 END), 0), 2) AS verified_kg,
-            ROUND(COALESCE(SUM(CASE WHEN verification_status = 'Pending Verification' THEN weight_kg ELSE 0 END), 0), 2) AS pending_kg
+    last_verified_row = conn.execute("""
+        SELECT verified_at FROM waste_logs
+        WHERE verified_at IS NOT NULL
+        ORDER BY verified_at DESC LIMIT 1
+    """).fetchone()
+
+    latest_audit = conn.execute("""
+        SELECT * FROM bag_reconciliations ORDER BY id DESC LIMIT 1
+    """).fetchone()
+
+    audit_history = conn.execute("""
+        SELECT * FROM bag_reconciliations ORDER BY id DESC LIMIT 5
+    """).fetchall()
+
+    dept_rows = conn.execute("""
+        SELECT department_code,
+               COUNT(*) AS drop_count,
+               ROUND(SUM(est_weight_kg), 2) AS dept_kg
         FROM waste_logs
-        WHERE classification_status != 'Not Recyclable'
-          AND collection_status = 'Uncollected'
-        GROUP BY category_code
-    """)
-    cat_rows = {row["category_code"]: row for row in cursor.fetchall()}
-    conn.close()
-
-    verified_kg = round(totals["verified_kg"], 2)
-    pending_kg = round(totals["pending_kg"], 2)
-    total_uncollected_kg = round(verified_kg + pending_kg, 2)
-    fill_pct = min(round((verified_kg / BIN_PICKUP_THRESHOLD_KG) * 100, 1), 100.0) if BIN_PICKUP_THRESHOLD_KG > 0 else 0.0
-
-    category_breakdown = {}
-    for code in ("PC", "P", "MG", "OEW"):
-        row = cat_rows.get(code)
-        category_breakdown[code] = {
-            "verified_kg": row["verified_kg"] if row else 0.0,
-            "pending_kg": row["pending_kg"] if row else 0.0
-        }
-
-    return {
-        "verified_kg": verified_kg,
-        "pending_kg": pending_kg,
-        "total_uncollected_kg": total_uncollected_kg,
-        "verified_count": totals["verified_count"],
-        "pending_count": totals["pending_count"],
-        "threshold_kg": BIN_PICKUP_THRESHOLD_KG,
-        "fill_pct": fill_pct,
-        "is_pickup_ready": verified_kg >= BIN_PICKUP_THRESHOLD_KG,
-        "category_breakdown": category_breakdown
-    }
-
-
-def schedule_pickup(collector_name, pickup_date, pickup_slot, scheduled_by="HR"):
-    """
-    HR schedules MPSepang (for PC, P, MG) or DOE E-Waste Contractor (for OEW)
-    using verified uncollected logs, then marks those logs as 'Collected'.
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    if collector_name == "DOE-Licensed E-Waste Collector":
-        cat_clause = "category_code = 'OEW'"
-    else:
-        cat_clause = "category_code IN ('PC', 'P', 'MG')"
-
-    cursor.execute(f"""
-        SELECT id, category_code, weight_kg
-        FROM waste_logs
-        WHERE classification_status != 'Not Recyclable'
-          AND verification_status = 'Verified'
-          AND collection_status = 'Uncollected'
-          AND {cat_clause}
-    """)
-    eligible_logs = cursor.fetchall()
-
-    if not eligible_logs:
-        conn.close()
-        return False, "No verified uncollected logs available for this collector."
-
-    total_weight = round(sum(row["weight_kg"] for row in eligible_logs), 2)
-    cat_totals = {}
-    for row in eligible_logs:
-        c = row["category_code"]
-        cat_totals[c] = round(cat_totals.get(c, 0.0) + row["weight_kg"], 2)
-
-    cat_summary = ", ".join(f"{k}: {v} kg" for k, v in cat_totals.items())
-    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    cursor.execute("""
-        INSERT INTO pickup_schedules (
-            collector_name, pickup_date, pickup_slot, total_weight_kg,
-            category_summary, scheduled_by, status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'Scheduled', ?)
-    """, (
-        collector_name,
-        pickup_date,
-        pickup_slot,
-        total_weight,
-        cat_summary,
-        scheduled_by,
-        created_at
-    ))
-    pickup_id = cursor.lastrowid
-
-    log_ids = [(pickup_id, row["id"]) for row in eligible_logs]
-    cursor.executemany("""
-        UPDATE waste_logs
-        SET collection_status = 'Collected',
-            pickup_id = ?
-        WHERE id = ?
-    """, log_ids)
-
-    conn.commit()
-    conn.close()
-    return True, f"Pickup #{pickup_id} scheduled with {collector_name} for {pickup_date} ({pickup_slot}) — {total_weight} kg ({cat_summary})."
-
-
-def complete_pickup(pickup_id):
-    """Marks a scheduled pickup as Completed after collection."""
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE pickup_schedules SET status = 'Completed' WHERE id = ?", (pickup_id,))
-    conn.commit()
-    conn.close()
-
-
-def get_pickup_schedules():
-    """Returns all scheduled and completed municipal/contractor pickups."""
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM pickup_schedules ORDER BY id DESC")
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
-
-
-def get_company_stats():
-    """Calculates all-time ESG stats, SMART goal progress, rejection count, and department leaderboard."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT 
-            COUNT(*) AS total_logs,
-            COALESCE(SUM(CASE WHEN classification_status != 'Not Recyclable' THEN weight_kg ELSE 0 END), 0) AS recycled_kg,
-            COALESCE(SUM(CASE WHEN classification_status = 'Not Recyclable' THEN 1 ELSE 0 END), 0) AS rejected_logs,
-            COALESCE(SUM(co2_saved_kg), 0) AS total_co2_saved
-        FROM waste_logs
-    """)
-    summary = cursor.fetchone()
-
-    cursor.execute("""
-        SELECT 
-            department_code,
-            COUNT(*) AS dept_logs,
-            ROUND(COALESCE(SUM(CASE WHEN classification_status != 'Not Recyclable' THEN weight_kg ELSE 0 END), 0), 2) AS dept_kg
-        FROM waste_logs
+        WHERE accepted = 1
         GROUP BY department_code
-        ORDER BY dept_kg DESC, dept_logs DESC
-    """)
-    dept_leaderboard = cursor.fetchall()
+        ORDER BY dept_kg DESC
+    """).fetchall()
 
-    cursor.execute("""
-        SELECT id, employee_name, department_code, category_code, weight_kg,
-               classification_status, verification_status, collection_status,
-               co2_saved_kg, logged_at
+    cat_rows = conn.execute("""
+        SELECT category_code,
+               ROUND(SUM(est_weight_kg), 2) AS cat_kg
         FROM waste_logs
-        ORDER BY id DESC
-        LIMIT 8
-    """)
-    recent_logs = cursor.fetchall()
+        WHERE accepted = 1 AND collection_status = 'In Bin'
+        GROUP BY category_code
+    """).fetchall()
+
+    recent_logs = conn.execute("""
+        SELECT * FROM waste_logs ORDER BY id DESC LIMIT 15
+    """).fetchall()
+
     conn.close()
 
-    recycled_kg = round(summary["recycled_kg"], 2)
-    target_pct = min(round((recycled_kg / MONTHLY_TARGET_KG) * 100, 1), 100.0) if MONTHLY_TARGET_KG > 0 else 0.0
+    current_bin_kg = round(totals["current_bin_kg"], 2)
+    bin_pct = min(round((current_bin_kg / BIN_CAPACITY_KG) * 100, 1), 100.0)
+    total_diverted = round(totals["total_diverted_kg"], 2)
+    goal_pct = min(round((total_diverted / MONTHLY_GOAL_KG) * 100, 1), 100.0)
+
+    leaderboard = []
+    for code, name in VALID_DEPARTMENTS.items():
+        match = next((r for r in dept_rows if r["department_code"] == code), None)
+        leaderboard.append({
+            "code": code,
+            "name": name,
+            "drops": match["drop_count"] if match else 0,
+            "kg": match["dept_kg"] if match else 0.0,
+        })
+    leaderboard.sort(key=lambda x: x["kg"], reverse=True)
+
+    category_breakdown = []
+    for code, meta in BIN_INFO.items():
+        match = next((r for r in cat_rows if r["category_code"] == code), None)
+        category_breakdown.append({
+            "code": code,
+            "name": meta["name"],
+            "bin": meta["bin"],
+            "color": meta["color"],
+            "kg": match["cat_kg"] if match else 0.0,
+        })
 
     return {
-        "total_logs": summary["total_logs"],
-        "recycled_kg": recycled_kg,
-        "rejected_logs": summary["rejected_logs"],
-        "total_co2_saved": round(summary["total_co2_saved"], 2),
-        "target_kg": MONTHLY_TARGET_KG,
-        "target_pct": target_pct,
-        "dept_leaderboard": dept_leaderboard,
-        "recent_logs": recent_logs
+        "total_diverted_kg": total_diverted,
+        "total_co2_kg": round(totals["total_co2_kg"], 2),
+        "contamination_blocked": totals["contamination_blocked"],
+        "current_bin_kg": current_bin_kg,
+        "bin_capacity_kg": BIN_CAPACITY_KG,
+        "bin_pct": bin_pct,
+        "monthly_goal_kg": MONTHLY_GOAL_KG,
+        "goal_pct": goal_pct,
+        "pending_count": totals["pending_count"],
+        "last_verified": (
+            last_verified_row["verified_at"]
+            if last_verified_row
+            else "Awaiting First Check"
+        ),
+        "latest_audit": dict(latest_audit) if latest_audit else None,
+        "audit_history": [dict(r) for r in audit_history],
+        "leaderboard": leaderboard,
+        "category_breakdown": category_breakdown,
+        "recent_logs": [dict(r) for r in recent_logs],
     }
 
 
-def get_all_logs(department_filter="", verification_filter=""):
-    """Fetches all waste logs with optional department and verification filters."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    query = "SELECT * FROM waste_logs WHERE 1=1"
-    params = []
-
-    if department_filter:
-        query += " AND department_code = ?"
-        params.append(department_filter)
-
-    if verification_filter:
-        query += " AND verification_status = ?"
-        params.append(verification_filter)
-
-    query += " ORDER BY id DESC"
-    cursor.execute(query, params)
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
-
-
-def delete_waste_log(log_id):
-    """Deletes a single log entry by ID."""
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM waste_logs WHERE id = ?", (log_id,))
+def verify_all_pending():
+    conn = get_conn()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    conn.execute(
+        """
+        UPDATE waste_logs
+        SET verification_status = 'Verified', verified_at = ?
+        WHERE accepted = 1 AND verification_status IN ('Pending', 'Flagged')
+        """,
+        (now_str,),
+    )
     conn.commit()
     conn.close()
 
 
-def clear_all_logs():
-    """Clears all waste logs and pickup schedules for a fresh demo reset."""
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM waste_logs")
-    cursor.execute("DELETE FROM pickup_schedules")
+def delete_log(log_id: int):
+    conn = get_conn()
+    conn.execute("DELETE FROM waste_logs WHERE id = ?", (log_id,))
+    conn.commit()
+    conn.close()
+
+
+def reconcile_and_clear_bins(actual_bag_kg: float, notes: str = ""):
+    """Compares kiosk estimated weight against actual weighed bag and clears current bin stock."""
+    if actual_bag_kg <= 0:
+        raise ValueError("Actual cleared bag weight must be greater than 0 kg.")
+
+    conn = get_conn()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    # Auto-verify any remaining items in the bin upon physical clearance
+    conn.execute(
+        """
+        UPDATE waste_logs
+        SET verification_status = 'Verified', verified_at = COALESCE(verified_at, ?)
+        WHERE accepted = 1 AND collection_status = 'In Bin'
+        """,
+        (now_str,),
+    )
+
+    est_row = conn.execute("""
+        SELECT COALESCE(SUM(est_weight_kg), 0) AS est_kg
+        FROM waste_logs
+        WHERE accepted = 1 AND collection_status = 'In Bin'
+    """).fetchone()
+
+    est_kg = round(est_row["est_kg"], 2)
+    if est_kg <= 0:
+        conn.close()
+        raise ValueError("No uncollected items currently in the bins to reconcile.")
+
+    diff = abs(est_kg - actual_bag_kg)
+    accuracy = max(round((1 - (diff / max(est_kg, actual_bag_kg))) * 100, 1), 0.0)
+
+    conn.execute(
+        """
+        INSERT INTO bag_reconciliations (cleared_at, est_logged_kg, actual_bag_kg, accuracy_pct, notes)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (now_str, est_kg, round(actual_bag_kg, 2), accuracy, notes.strip()),
+    )
+
+    conn.execute("""
+        UPDATE waste_logs
+        SET collection_status = 'Cleared'
+        WHERE accepted = 1 AND collection_status = 'In Bin'
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+def get_all_logs_for_export():
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM waste_logs ORDER BY id DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def seed_demo_data():
+    """Populates realistic office sample data if database is empty."""
+    conn = get_conn()
+    count = conn.execute("SELECT COUNT(*) AS c FROM waste_logs").fetchone()["c"]
+    if count > 0:
+        conn.close()
+        return
+
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    verified_time = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
+
+    samples = [
+        (now, "IT", "paper_stack", "A4 Paper Stack / Notes", "PC", 4, 1.00, 0.90, 1, 0, "Verified", "In Bin", verified_time),
+        (now, "ENG", "cardboard_box", "Cardboard / Parcel Box", "PC", 3, 1.50, 1.35, 1, 0, "Verified", "In Bin", verified_time),
+        (now, "HR", "plastic_bottle", "Plastic Bottle / Drink Cup", "P", 6, 0.18, 0.27, 1, 0, "Verified", "In Bin", verified_time),
+        (now, "MKT", "food_container", "Takeaway Food Container", "P", 1, 0.00, 0.00, 0, 0, "Blocked", "N/A", None),
+        (now, "FIN", "aluminium_can", "Aluminium Drink Can", "MG", 5, 0.10, 0.21, 1, 0, "Pending", "In Bin", None),
+        (now, "OPS", "batteries_cables", "Dead Batteries / Cables", "OEW", 2, 0.20, 0.64, 1, 0, "Pending", "In Bin", None),
+    ]
+    conn.executemany(
+        """
+        INSERT INTO waste_logs (
+            timestamp, department_code, item_id, item_label, category_code,
+            quantity, est_weight_kg, co2_saved_kg, accepted, flagged,
+            verification_status, collection_status, verified_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        samples,
+    )
+
+    conn.execute(
+        """
+        INSERT INTO bag_reconciliations (cleared_at, est_logged_kg, actual_bag_kg, accuracy_pct, notes)
+        VALUES (?, 18.4, 17.9, 97.3, 'Weekly pantry bag check — clean separation')
+        """,
+        (verified_time,),
+    )
+
     conn.commit()
     conn.close()
