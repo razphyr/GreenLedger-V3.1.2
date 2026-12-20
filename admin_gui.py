@@ -1,6 +1,4 @@
-"""
-admin_gui.py — GreenLedger V3.0 Streamlined Office Admin & Bag Reconciliation Console
-"""
+
 
 from flask import render_template_string
 
@@ -12,31 +10,64 @@ ADMIN_TEMPLATE = """
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GreenLedger — Office Admin & Audit</title>
   <style>
+    :root {
+      --bg: #f3f4f6;
+      --card: #ffffff;
+      --surface: #f9fafb;
+      --text: #111827;
+      --muted: #4b5563;
+      --border: #d1d5db;
+      --border-soft: #e5e7eb;
+      --btn-gray-bg: #e5e7eb;
+      --btn-gray-text: #111827;
+      --msg-bg: #ecfdf5;
+      --msg-text: #065f46;
+      --err-bg: #fef2f2;
+      --err-text: #991b1b;
+    }
+    body.dark {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --surface: #0f172a;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: #334155;
+      --border-soft: #334155;
+      --btn-gray-bg: #334155;
+      --btn-gray-text: #f8fafc;
+      --msg-bg: #064e3b;
+      --msg-text: #d1fae5;
+      --err-bg: #7f1d1d;
+      --err-text: #fee2e2;
+    }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #f3f4f6; color: #111827; padding: 20px; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
     .wrap { max-width: 1020px; margin: 0 auto; display: grid; gap: 16px; }
-    .card { background: #fff; border: 1px solid #d1d5db; border-radius: 12px; padding: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
     .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .muted { color: var(--muted); }
     .btn {
       padding: 10px 14px; border-radius: 8px; border: none; font-weight: 700;
       cursor: pointer; text-decoration: none; font-size: 0.85rem; display: inline-block;
     }
     .btn-green { background: #059669; color: #fff; }
     .btn-blue { background: #2563eb; color: #fff; }
-    .btn-gray { background: #e5e7eb; color: #111827; }
+    .btn-gray { background: var(--btn-gray-bg); color: var(--btn-gray-text); border: 1px solid var(--border); }
     .btn-red { background: #dc2626; color: #fff; padding: 5px 9px; font-size: 0.78rem; }
     table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th, td { text-align: left; padding: 9px; border-bottom: 1px solid #e5e7eb; }
+    th, td { text-align: left; padding: 9px; border-bottom: 1px solid var(--border-soft); }
     .badge { padding: 3px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; }
     .b-verified { background: #d1fae5; color: #065f46; }
     .b-pending { background: #fef3c7; color: #92400e; }
     .b-flagged { background: #fee2e2; color: #991b1b; }
-    .b-blocked { background: #f3f4f6; color: #4b5563; }
+    .b-blocked { background: #e5e7eb; color: #374151; }
+    body.dark .b-blocked { background: #334155; color: #e2e8f0; }
     input[type="number"], input[type="text"], input[type="password"] {
-      padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 0.9rem;
+      padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+      font-size: 0.9rem; background: var(--surface); color: var(--text);
     }
     .cat-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
-    .cat-box { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px; }
+    .cat-box { background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px; }
   </style>
 </head>
 <body>
@@ -44,11 +75,12 @@ ADMIN_TEMPLATE = """
   <div class="topbar">
     <div>
       <h2 style="margin:0;">GreenLedger Audit & Reconciliation Console</h2>
-      <p style="margin:2px 0 0; color:#4b5563; font-size:0.85rem;">
+      <p class="muted" style="margin:2px 0 0; font-size:0.85rem;">
         Single-Role Office Admin • Physical Bin Check & Weight Reconciliation
       </p>
     </div>
-    <div style="display:flex; gap:8px;">
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-gray" onclick="toggleTheme()">🌓 Theme</button>
       <a class="btn btn-gray" href="/">← Back to Kiosk</a>
       {% if authenticated %}
       <a class="btn btn-blue" href="/export">Export ESG CSV</a>
@@ -58,13 +90,13 @@ ADMIN_TEMPLATE = """
   </div>
 
   {% if message %}
-  <div class="card" style="background:#ecfdf5; border-color:#059669; color:#065f46; font-weight:600;">
+  <div class="card" style="background:var(--msg-bg); border-color:#059669; color:var(--msg-text); font-weight:600;">
     {{ message }}
   </div>
   {% endif %}
 
   {% if error %}
-  <div class="card" style="background:#fef2f2; border-color:#dc2626; color:#991b1b; font-weight:600;">
+  <div class="card" style="background:var(--err-bg); border-color:#dc2626; color:var(--err-text); font-weight:600;">
     {{ error }}
   </div>
   {% endif %}
@@ -72,7 +104,7 @@ ADMIN_TEMPLATE = """
   {% if not authenticated %}
   <form class="card" method="POST" action="/admin" style="max-width:400px;">
     <h3 style="margin-top:0;">Office Coordinator Login</h3>
-    <p style="font-size:0.85rem; color:#4b5563;">Enter Admin PIN (Demo PIN: <strong>1234</strong>)</p>
+    <p class="muted" style="font-size:0.85rem;">Enter Admin PIN (Demo PIN: <strong>1234</strong>)</p>
     <input type="password" name="pin" placeholder="Enter PIN" required />
     <button type="submit" class="btn btn-green" style="margin-left:8px;">Unlock</button>
   </form>
@@ -82,7 +114,7 @@ ADMIN_TEMPLATE = """
   <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:16px;">
     <div class="card">
       <h3 style="margin-top:0;">1. Spot-Check & Verify Pantry Bins</h3>
-      <p style="font-size:0.85rem; color:#4b5563;">
+      <p class="muted" style="font-size:0.85rem;">
         Pending / Flagged Logs: <strong>{{ stats.pending_count }}</strong> •
         Last Checked: <strong>{{ stats.last_verified }}</strong>
       </p>
@@ -93,7 +125,7 @@ ADMIN_TEMPLATE = """
 
     <div class="card">
       <h3 style="margin-top:0;">2. Close & Reconcile Cleared Bag</h3>
-      <p style="font-size:0.85rem; color:#4b5563;">
+      <p class="muted" style="font-size:0.85rem;">
         Kiosk Estimated in Bin: <strong>{{ stats.current_bin_kg }} kg</strong>
         {% if stats.latest_audit %}
         • Last Accuracy: <strong>{{ stats.latest_audit.accuracy_pct }}%</strong>
@@ -114,7 +146,7 @@ ADMIN_TEMPLATE = """
       {% for cat in stats.category_breakdown %}
       <div class="cat-box" style="border-left: 5px solid {{ cat.color }};">
         <div style="font-weight:700; font-size:0.88rem;">{{ cat.bin }}</div>
-        <div style="font-size:0.78rem; color:#4b5563;">{{ cat.name }}</div>
+        <div class="muted" style="font-size:0.78rem;">{{ cat.name }}</div>
         <div style="font-size:1.15rem; font-weight:800; margin-top:4px;">{{ cat.kg }} kg</div>
       </div>
       {% endfor %}
@@ -144,7 +176,7 @@ ADMIN_TEMPLATE = """
           <td>{{ a.notes or '—' }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="5" style="color:#6b7280;">No bag reconciliations recorded yet.</td></tr>
+        <tr><td colspan="5" class="muted">No bag reconciliations recorded yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -194,6 +226,14 @@ ADMIN_TEMPLATE = """
   </div>
   {% endif %}
 </div>
+
+<script>
+  if (localStorage.getItem('gl_theme') === 'dark') document.body.classList.add('dark');
+  function toggleTheme() {
+    document.body.classList.toggle('dark');
+    localStorage.setItem('gl_theme', document.body.classList.contains('dark') ? 'dark' : 'light');
+  }
+</script>
 </body>
 </html>
 """
